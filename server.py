@@ -23,7 +23,8 @@ REGIONS = {
 }
 PER_PAGE = 10
 CACHE_TTL = 300         # results are fresh for 5 min; expired ones are kept only as an error fallback
-POLL_INTERVAL = 60      # background job re-fetches every region's default view this often (seconds)
+REGION_GAP = 30         # background job prewarms ONE region every 30s, round-robin
+POLL_INTERVAL = REGION_GAP * len(REGIONS)  # so each region is refreshed every 270s (4.5 min, under CACHE_TTL)
 PREWARM_RETRIES = 3     # attempts per region per round
 RETRY_DELAY = 10        # seconds before retry 2 (and 20 before retry 3)
 MIN_GAP = 2.5           # seconds between LinkedIn requests, shared by all users and the poller
@@ -213,7 +214,7 @@ def prewarm_region(region, offset):
 
 
 def start_prewarm():
-    step = POLL_INTERVAL / len(REGIONS)
+    step = REGION_GAP
     for i, region in enumerate(REGIONS):
         threading.Thread(target=prewarm_region, args=(region, i * step), daemon=True).start()
 
