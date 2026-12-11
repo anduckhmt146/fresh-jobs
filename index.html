@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fresh Jobs · last 24 hours</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="wrap">
+      <div class="brand">
+        <span class="logo">⚡</span>
+        <div>
+          <h1>Fresh Jobs</h1>
+          <p>Posted in the last 24 hours · choose how many per region</p>
+        </div>
+        <button id="theme" type="button" class="icon-btn" title="Toggle dark mode">🌓</button>
+      </div>
+
+      <nav id="tabs" aria-label="Region"></nav>
+
+      <form id="filters">
+        <div class="search">
+          <span>🔍</span>
+          <input type="search" id="keywords" value="software engineer" placeholder="Role or keywords, e.g. react, devops">
+          <button type="submit" class="primary">Search</button>
+        </div>
+        <div class="row">
+          <select id="f_E" aria-label="Experience">
+            <option value="">Any experience</option>
+            <option value="1">Internship</option><option value="2">Entry level</option>
+            <option value="3">Associate</option><option value="4" selected>Mid-Senior</option>
+            <option value="5">Director</option>
+          </select>
+          <select id="f_JT" aria-label="Job type">
+            <option value="">Any type</option>
+            <option value="F">Full-time</option><option value="P">Part-time</option>
+            <option value="C">Contract</option><option value="I">Internship</option>
+          </select>
+          <select id="f_WT" aria-label="Workplace">
+            <option value="">Any workplace</option>
+            <option value="1">On-site</option><option value="2">Remote</option><option value="3">Hybrid</option>
+          </select>
+          <select id="limit" aria-label="Jobs per region">
+            <option value="10">10 jobs</option>
+            <option value="20" selected>20 jobs</option>
+            <option value="50">50 jobs</option>
+            <option value="100">100 jobs</option>
+          </select>
+          <label class="chk"><input type="checkbox" id="f_AL"> Easy Apply</label>
+          <div class="search small">
+            <span>⎘</span>
+            <input type="search" id="local" placeholder="Filter results instantly…">
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div id="status" role="status"></div>
+    <ul id="list"></ul>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
