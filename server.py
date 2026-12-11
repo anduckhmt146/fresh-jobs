@@ -24,6 +24,8 @@ REGIONS = {
 PER_PAGE = 10
 CACHE_TTL = 300         # results are fresh for 5 min; expired ones are kept only as an error fallback
 POLL_INTERVAL = 60      # background job re-fetches every region's default view this often (seconds)
+PREWARM_RETRIES = 3     # attempts per region per round
+RETRY_DELAY = 10        # seconds before retry 2 (and 20 before retry 3)
 MIN_GAP = 2.5           # seconds between LinkedIn requests, shared by all users and the poller
 # What the page asks for on first load; this is the view that gets prewarmed per region.
 DEFAULT_QUERY = {"keywords": "software engineer", "f_E": "4", "limit": "20"}
@@ -183,23 +185,37 @@ def get_jobs(q):
     return cache.get_or_load(key, lambda: load_jobs(params, limit))
 
 
-def prewarm_loop():
-    """Background poller: keep each region's default view fresh so visitors never wait on LinkedIn."""
+def prewarm_region(region, offset):
+    """Refresh one region's default view once per POLL_INTERVAL, retrying on failure.
+
+    Every region has its own thread and a staggered start (`offset`), so the load on
+    LinkedIn is spread across the minute and one failing region never blocks the others.
+    """
+    time.sleep(offset)
+    params, limit, key = build({"region": region, **DEFAULT_QUERY})
     while True:
         started = time.time()
-        for region in REGIONS:
-            params, limit, key = build({"region": region, **DEFAULT_QUERY})
+        for attempt in range(1, PREWARM_RETRIES + 1):
             try:
                 jobs, complete = load_jobs(params, limit)
+                if not complete:
+                    raise RuntimeError("partial result")
+                if cache.refresh(key, jobs):
+                    print(f"[prewarm] {region}: updated ({len(jobs)} jobs)", flush=True)
+                break
             except Exception as e:
-                print(f"[prewarm] {region}: failed ({e}); keeping cached copy", flush=True)
-                continue
-            if not complete:
-                print(f"[prewarm] {region}: partial result, keeping cached copy", flush=True)
-                continue
-            if cache.refresh(key, jobs):
-                print(f"[prewarm] {region}: updated ({len(jobs)} jobs)", flush=True)
-        time.sleep(max(0, POLL_INTERVAL - (time.time() - started)))
+                print(f"[prewarm] {region}: attempt {attempt}/{PREWARM_RETRIES} failed ({e})", flush=True)
+                if attempt < PREWARM_RETRIES:
+                    time.sleep(RETRY_DELAY * attempt)
+        else:
+            print(f"[prewarm] {region}: giving up this round, keeping cached copy", flush=True)
+        time.sleep(max(1, POLL_INTERVAL - (time.time() - started)))
+
+
+def start_prewarm():
+    step = POLL_INTERVAL / len(REGIONS)
+    for i, region in enumerate(REGIONS):
+        threading.Thread(target=prewarm_region, args=(region, i * step), daemon=True).start()
 
 
 def apply_url(jid):
@@ -256,6 +272,6 @@ if __name__ == "__main__":
     import os
     host, port = os.environ.get("HOST", "127.0.0.1"), int(os.environ.get("PORT", "8000"))
     if os.environ.get("PREWARM", "1") != "0":
-        threading.Thread(target=prewarm_loop, daemon=True).start()
+        start_prewarm()
     print(f"http://{host}:{port}")
     ThreadingHTTPServer((host, port), H).serve_forever()
