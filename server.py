@@ -22,10 +22,11 @@ REGIONS = {
     "jp":  ("Japan", "", ""),
 }
 PER_PAGE = 10
-CACHE_TTL = 1800        # fresh for 30 min
-STALE_TTL = 6 * 3600    # on LinkedIn errors, serve a copy up to 6 h old
-PARTIAL_TTL = 60        # incomplete (rate-limited) results are retried after 1 min
-MIN_GAP = 2.5           # seconds between LinkedIn requests, shared by all users
+CACHE_TTL = 300         # results are fresh for 5 min; expired ones are kept only as an error fallback
+POLL_INTERVAL = 60      # background job re-fetches every region's default view this often (seconds)
+MIN_GAP = 2.5           # seconds between LinkedIn requests, shared by all users and the poller
+# What the page asks for on first load; this is the view that gets prewarmed per region.
+DEFAULT_QUERY = {"keywords": "software engineer", "f_E": "4", "limit": "20"}
 
 
 class TTLCache:
@@ -37,7 +38,7 @@ class TTLCache:
 
     def __init__(self, max_items=500):
         self.lock = threading.Lock()
-        self.data = {}       # key -> (value, fresh_until, stale_until)
+        self.data = {}       # key -> (value, fresh_until)
         self.inflight = {}   # key -> [Event, error]
         self.max_items = max_items
 
@@ -55,16 +56,17 @@ class TTLCache:
             flight[0].wait(timeout=180)
             with self.lock:
                 entry = self.data.get(key)
-            if entry and time.time() < entry[2]:
+            if entry:
                 return entry[0]
             raise flight[1] or RuntimeError("timed out waiting for LinkedIn")
         try:
-            value, ttl = loader()
-            self._put(key, value, ttl)
+            value, complete = loader()
+            if complete:  # incomplete (rate-limited) results are returned but never cached
+                self._put(key, value)
             return value
         except Exception as e:
             flight[1] = e
-            if entry and time.time() < entry[2]:  # stale-if-error
+            if entry:  # stale-if-error: serve the expired copy rather than fail
                 return entry[0]
             raise
         finally:
@@ -72,12 +74,19 @@ class TTLCache:
                 self.inflight.pop(key, None)
             flight[0].set()
 
-    def _put(self, key, value, ttl):
-        now = time.time()
+    def refresh(self, key, value):
+        """Store value and restart its TTL. Returns True if it differs from what was cached."""
         with self.lock:
-            self.data[key] = (value, now + ttl, now + STALE_TTL)
-            if len(self.data) > self.max_items:  # evict the entry that expires soonest
-                self.data.pop(min(self.data, key=lambda k: self.data[k][2]))
+            old = self.data.get(key)
+        changed = old is None or [j["id"] for j in old[0]] != [j["id"] for j in value]
+        self._put(key, value)
+        return changed
+
+    def _put(self, key, value):
+        with self.lock:
+            self.data[key] = (value, time.time() + CACHE_TTL)
+            if len(self.data) > self.max_items:  # evict the oldest entry
+                self.data.pop(min(self.data, key=lambda k: self.data[k][1]))
 
 
 cache = TTLCache()
@@ -132,7 +141,8 @@ def parse(html):
     return out
 
 
-def get_jobs(q):
+def build(q):
+    """Query dict -> (LinkedIn params, limit, cache key)."""
     region = q.get("region", "vn")
     if region not in REGIONS:
         raise ValueError("bad region")
@@ -145,27 +155,51 @@ def get_jobs(q):
     for k in ("f_E", "f_JT", "f_WT", "f_AL"):
         if q.get(k):
             params[k] = q[k]
-    key = json.dumps([params, limit], sort_keys=True)
+    return params, limit, json.dumps([params, limit], sort_keys=True)
 
-    def load():
-        jobs, seen, start = [], set(), 0
-        while len(jobs) < limit:
+
+def load_jobs(params, limit):
+    """Fetch up to `limit` jobs from LinkedIn. Returns (jobs, complete)."""
+    jobs, seen, start = [], set(), 0
+    while len(jobs) < limit:
+        try:
+            batch = parse(fetch({**params, "start": start}))
+        except urllib.error.HTTPError:
+            if jobs:  # rate-limited midway: usable, but not complete, so never cached
+                return jobs[:limit], False
+            raise
+        if not batch:
+            break
+        for j in batch:
+            if j["id"] not in seen:
+                seen.add(j["id"])
+                jobs.append(j)
+        start += PER_PAGE
+    return jobs[:limit], True
+
+
+def get_jobs(q):
+    params, limit, key = build(q)
+    return cache.get_or_load(key, lambda: load_jobs(params, limit))
+
+
+def prewarm_loop():
+    """Background poller: keep each region's default view fresh so visitors never wait on LinkedIn."""
+    while True:
+        started = time.time()
+        for region in REGIONS:
+            params, limit, key = build({"region": region, **DEFAULT_QUERY})
             try:
-                batch = parse(fetch({**params, "start": start}))
-            except urllib.error.HTTPError:
-                if jobs:  # rate-limited midway: keep what we have, retry soon
-                    return jobs[:limit], PARTIAL_TTL
-                raise
-            if not batch:
-                break
-            for j in batch:
-                if j["id"] not in seen:
-                    seen.add(j["id"])
-                    jobs.append(j)
-            start += PER_PAGE
-        return jobs[:limit], CACHE_TTL
-
-    return cache.get_or_load(key, load)
+                jobs, complete = load_jobs(params, limit)
+            except Exception as e:
+                print(f"[prewarm] {region}: failed ({e}); keeping cached copy", flush=True)
+                continue
+            if not complete:
+                print(f"[prewarm] {region}: partial result, keeping cached copy", flush=True)
+                continue
+            if cache.refresh(key, jobs):
+                print(f"[prewarm] {region}: updated ({len(jobs)} jobs)", flush=True)
+        time.sleep(max(0, POLL_INTERVAL - (time.time() - started)))
 
 
 def apply_url(jid):
@@ -221,5 +255,7 @@ class H(SimpleHTTPRequestHandler):
 if __name__ == "__main__":
     import os
     host, port = os.environ.get("HOST", "127.0.0.1"), int(os.environ.get("PORT", "8000"))
+    if os.environ.get("PREWARM", "1") != "0":
+        threading.Thread(target=prewarm_loop, daemon=True).start()
     print(f"http://{host}:{port}")
     ThreadingHTTPServer((host, port), H).serve_forever()
