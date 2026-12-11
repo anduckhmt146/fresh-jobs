@@ -109,6 +109,11 @@ def apply_url(jid):
 
 
 class H(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        # always revalidate so phones don't keep serving stale CSS/JS after a deploy
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         if u.path == "/api/apply":
