@@ -71,3 +71,14 @@ button.primary:hover { filter:brightness(1.08); }
   .actions { flex-direction:row; min-width:0; }
   .actions .btn { flex:1; }
 }
+
+/* Mobile: the header is tall (brand + tabs + filters), so don't pin it over the jobs */
+@media (max-width:768px), (max-height:640px) {
+  .topbar { position:static; backdrop-filter:none; background:var(--bg); padding:12px 0; }
+  .brand { margin-bottom:10px; }
+  .brand h1 { font-size:19px; }
+  .row select, .row .chk { flex:1 1 calc(50% - 8px); }
+  .search.small { flex:1 1 100%; }
+  .job h3 { font-size:18px; }
+  .job .avatar { width:56px; height:56px; }
+}
